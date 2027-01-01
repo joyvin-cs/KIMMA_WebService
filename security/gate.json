@@ -10,7 +10,8 @@
     "checkstyle",
     "pmd",
     "spotbugs",
-    "trivy",
+    "osv",
+    "sbom",
     "retire",
     "advisories"
   ],
