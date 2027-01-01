@@ -173,8 +173,22 @@ def main():
         if not ready:
             raise RuntimeError("sandbox envd did not become ready in time")
 
-        # upload kit in chunks to stay well below single-request size/time limits
-        chunk_size = 32 * 1024 * 1024
+        # upload kit in chunks to stay well below single-request size/time limits.
+        # Retry transient 5xx / stream resets: the relay path can return 503.
+        def upload_retry(local_path, remote_path, attempts=6):
+            last = None
+            for i in range(attempts):
+                try:
+                    sandbox.files.upload(local_path, remote_path)
+                    return
+                except Exception as exc:
+                    last = exc
+                    log(f"upload retry {i + 1}/{attempts} ({Path(remote_path).name}): "
+                        f"{type(exc).__name__}: {str(exc)[:120]}")
+                    time.sleep(min(30, 3 * (i + 1)))
+            raise last
+
+        chunk_size = 16 * 1024 * 1024
         parts = []
         with open(kit_path, "rb") as f:
             index = 0
@@ -185,19 +199,32 @@ def main():
                 part_local = Path(f"/tmp/kit-part-{index:03d}")
                 part_local.write_bytes(chunk)
                 remote = f"/work/kit-part-{index:03d}"
-                sandbox.files.upload(part_local, remote)
+                upload_retry(part_local, remote)
                 part_local.unlink()
                 parts.append(remote)
                 index += 1
-                log(f"uploaded kit part {index} ({len(chunk)} bytes)")
+                if index % 10 == 0:
+                    log(f"uploaded {index} kit parts")
+        def run_retry(command, *, timeout, attempts=4):
+            last = None
+            for i in range(attempts):
+                try:
+                    return sandbox.commands.run(command, timeout=timeout, check=False)
+                except Exception as exc:
+                    last = exc
+                    log(f"command retry {i + 1}/{attempts}: {type(exc).__name__}: {str(exc)[:120]}")
+                    time.sleep(min(20, 4 * (i + 1)))
+            raise last
+
         join_cmd = ("cat " + " ".join(parts) + " > /work/scan-kit.tar.gz && "
-                    "rm -f /work/kit-part-* && sha256sum /work/scan-kit.tar.gz")
-        r = sandbox.commands.run(join_cmd, timeout=300, check=False)
+                    "sha256sum /work/scan-kit.tar.gz")
+        r = run_retry(join_cmd, timeout=300)
         if r.exit_code != 0 or kit_sha not in r.stdout:
             raise RuntimeError(f"kit upload verify failed: {r.stdout[-300:]} {r.stderr[-300:]}")
+        sandbox.commands.run("rm -f /work/kit-part-*", timeout=120, check=False)
         log("kit uploaded and verified inside sandbox")
 
-        sandbox.files.upload(config_tar, "/work/security-config.tar.gz")
+        upload_retry(config_tar, "/work/security-config.tar.gz")
 
         try:
             sandbox.refresh(1200)
@@ -205,12 +232,13 @@ def main():
             log(f"refresh skipped: {exc}")
 
         setup = (
-            "set -e; mkdir -p /opt/seckit /work/out; "
+            "set -e; rm -rf /opt/seckit /work/security /work/out /work/head /work/base; "
+            "mkdir -p /opt/seckit /work/out; "
             "tar xzf /work/scan-kit.tar.gz -C /opt/seckit; "
             "tar xzf /work/security-config.tar.gz -C /work; "
             "bash /work/security/scripts/bootstrap.sh"
         )
-        r = sandbox.commands.run(setup, timeout=300, check=False)
+        r = run_retry(setup, timeout=300)
         log("bootstrap output:\n" + (r.stdout or "")[-2000:])
         if r.exit_code != 0:
             raise RuntimeError(f"bootstrap failed: {(r.stderr or '')[-500:]}")
