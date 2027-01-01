@@ -167,7 +167,7 @@ def main():
         "policy": "strict", "block_on_any": True, "allow_waivers": False,
         "fail_closed": True,
         "required_tools": ["gitleaks", "opengrep", "checkstyle", "pmd",
-                           "spotbugs", "trivy", "retire", "advisories"],
+                           "spotbugs", "osv", "sbom", "retire", "advisories"],
     })
     findings_data = load_json(out / "findings.json", {"findings": []})
     tool_data = load_json(out / "tool_status.json", {"tools": []})
