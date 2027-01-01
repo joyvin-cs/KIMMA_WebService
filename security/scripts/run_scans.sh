@@ -56,7 +56,16 @@ head_status="error"
 base_status="error"
 
 head_ref="${SCAN_REF:-$HEAD_SHA}"
-head_status="$(fetch_tree "https://codeload.github.com/${REPO_FULL}/tar.gz/${head_ref}" "$HEAD_DIR" head || true)"
+if [ -n "${HEAD_TARBALL:-}" ] && [ -s "$HEAD_TARBALL" ]; then
+  rm -rf "$HEAD_DIR"; mkdir -p "$HEAD_DIR"
+  if tar xzf "$HEAD_TARBALL" -C "$HEAD_DIR" --strip-components=1 2>>"$OUT_DIR/logs/fetch.log"; then
+    head_status="ok"
+  else
+    head_status="error"
+  fi
+else
+  head_status="$(fetch_tree "https://codeload.github.com/${REPO_FULL}/tar.gz/${head_ref}" "$HEAD_DIR" head || true)"
+fi
 if [ "$head_status" != "ok" ] && [ -n "$SCAN_REF" ]; then
   log "scan ref ${SCAN_REF} unavailable, retrying PR head sha"
   head_status="$(fetch_tree "https://codeload.github.com/${REPO_FULL}/tar.gz/${HEAD_SHA}" "$HEAD_DIR" head || true)"
