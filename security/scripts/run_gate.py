@@ -10,6 +10,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -100,6 +101,7 @@ def main():
     # scripts/config are checked out from the base branch tip by the workflow.
     event_base_sha = base_sha
     scan_ref = ""
+    scan_changes = None
     if mode == "pr" and base_ref and head_sha:
         try:
             cmp_url = (f"https://api.github.com/repos/{repo}/compare/"
@@ -119,6 +121,49 @@ def main():
                 scan_ref = f"refs/pull/{pr_number}/merge"
                 log(f"base tip {base_sha[:12]}, merge base {(merge_base or '')[:12]}, "
                     f"scan ref {scan_ref}")
+            files = cmp_data.get("files")
+            if isinstance(files, list):
+                changes = {}
+                for item in files:
+                    fn = item.get("filename")
+                    if not fn:
+                        continue
+                    status = item.get("status") or ""
+                    patch = item.get("patch") or ""
+                    ranges = []
+                    if status == "removed":
+                        ranges = []
+                    elif patch:
+                        new_line = 0
+                        for line in patch.splitlines():
+                            m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+                            if m:
+                                new_line = int(m.group(1))
+                                continue
+                            if line.startswith("+"):
+                                ranges.append([new_line, new_line])
+                                new_line += 1
+                            elif line.startswith("-"):
+                                pass
+                            else:
+                                new_line += 1
+                        merged = []
+                        for a, b in ranges:
+                            if merged and a <= merged[-1][1] + 1:
+                                merged[-1][1] = max(merged[-1][1], b)
+                            else:
+                                merged.append([a, b])
+                        ranges = merged
+                    else:
+                        # binary or too-large patch: mark the whole file as changed
+                        ranges = [[1, 10 ** 9]] if status in ("added", "renamed", "modified", "copied", "") else []
+                    changes[fn] = ranges
+                scan_changes = {
+                    "schema": "security-gate/scope-changes/v1",
+                    "base_ref": base_ref, "base_sha": base_sha, "head_sha": head_sha,
+                    "files": changes,
+                }
+                log(f"compare API changed files: {len(changes)}")
         except Exception as exc:
             log(f"compare API unavailable, using event base sha: {exc}")
 
@@ -256,6 +301,10 @@ def main():
         log("kit uploaded and verified inside sandbox")
 
         upload_retry(config_tar, "/work/security-config.tar.gz")
+        if scan_changes is not None:
+            changes_path = Path("/tmp/scope_changes.json")
+            changes_path.write_text(json.dumps(scan_changes, ensure_ascii=False))
+            upload_retry(changes_path, "/work/scope_changes.json")
 
         try:
             sandbox.refresh(1200)
@@ -280,6 +329,7 @@ def main():
             "SECURITY_DIR": "/work/security", "KIT_DIR": "/opt/seckit",
             "OUT_DIR": "/work/out", "HEAD_DIR": "/work/head", "BASE_DIR": "/work/base",
             "SCAN_REF": scan_ref,
+            "INCREMENTAL_PROVIDED": "1" if scan_changes is not None else "0",
             "REPO_URL": f"https://github.com/{repo}",
         }
         log("running scanners inside sandbox")
