@@ -39,6 +39,24 @@ def download(url, dest, timeout=900):
         shutil.copyfileobj(resp, out, 1 << 20)
 
 
+def fetch_source_tarball(repo, refs, dest):
+    """Download the first available source tarball from GitHub codeload."""
+    last_error = None
+    for ref in refs:
+        if not ref:
+            continue
+        url = f"https://codeload.github.com/{repo}/tar.gz/{ref}"
+        try:
+            download(url, dest, timeout=300)
+            if dest.stat().st_size > 100:
+                log(f"source tarball ready: {ref} ({dest.stat().st_size} bytes)")
+                return ref
+        except Exception as exc:
+            last_error = exc
+            log(f"source tarball {ref} failed: {exc}")
+    raise RuntimeError(f"cannot download source tarball: {last_error}")
+
+
 def write_failure(out_dir, reason, extra=None):
     out_dir.mkdir(parents=True, exist_ok=True)
     verdict = {
@@ -209,6 +227,20 @@ def main():
         write_failure(out_dir, f"scan kit unavailable/verification failed: {exc}")
         return 0
 
+    # Fetch the source tree on the runner (fast from GitHub) and upload it, so
+    # the scan does not depend on the sandbox's variable GitHub download speed.
+    head_tar = Path("/tmp/head-src.tar.gz")
+    try:
+        if mode == "pr":
+            refs = [scan_ref or "", head_sha, f"refs/pull/{pr_number}/head" if pr_number else ""]
+        else:
+            refs = [head_sha]
+        resolved_ref = fetch_source_tarball(repo, refs, head_tar)
+        meta["source_ref"] = resolved_ref
+    except Exception as exc:
+        log(f"runner source prefetch failed (sandbox will fall back): {exc}")
+        head_tar = None
+
     config_tar = Path("/tmp/security-config.tar.gz")
     try:
         with tarfile.open(config_tar, "w:gz") as tf:
@@ -301,6 +333,8 @@ def main():
         log("kit uploaded and verified inside sandbox")
 
         upload_retry(config_tar, "/work/security-config.tar.gz")
+        if head_tar is not None and head_tar.is_file():
+            upload_retry(head_tar, "/work/head-src.tar.gz")
         if scan_changes is not None:
             changes_path = Path("/tmp/scope_changes.json")
             changes_path.write_text(json.dumps(scan_changes, ensure_ascii=False))
@@ -330,6 +364,7 @@ def main():
             "OUT_DIR": "/work/out", "HEAD_DIR": "/work/head", "BASE_DIR": "/work/base",
             "SCAN_REF": scan_ref,
             "INCREMENTAL_PROVIDED": "1" if scan_changes is not None else "0",
+            "HEAD_TARBALL": "/work/head-src.tar.gz" if (head_tar is not None and head_tar.is_file()) else "",
             "REPO_URL": f"https://github.com/{repo}",
         }
         log("running scanners inside sandbox")
