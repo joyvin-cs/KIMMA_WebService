@@ -1,10 +1,13 @@
 name: security-gate
 
-# PR gate: runs from the base branch (pull_request_target) so a pull request
-# cannot modify the gate. Scans the PR head as data inside a Devbox sandbox,
-# posts a comment, uploads SARIF, and sets the required commit status.
+# PR gate (pull_request): scans the PR head as data inside a Devbox sandbox.
+# Trusted workflow/scripts/policy are checked out from the base branch tip;
+# the scanned source is fetched by SHA inside the sandbox. Posts a comment,
+# uploads SARIF, and sets the required commit status on the PR head SHA.
+# Note: pull_request_target startup-fails in this repository, so base-branch
+# integrity relies on CODEOWNERS review for workflow changes.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     branches: [master]
 
