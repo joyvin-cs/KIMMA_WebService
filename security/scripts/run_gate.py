@@ -99,6 +99,7 @@ def main():
     # API so incremental labelling covers only the PR's own changes. Trusted
     # scripts/config are checked out from the base branch tip by the workflow.
     event_base_sha = base_sha
+    scan_ref = ""
     if mode == "pr" and base_ref and head_sha:
         try:
             cmp_url = (f"https://api.github.com/repos/{repo}/compare/"
@@ -110,10 +111,14 @@ def main():
             })
             with urllib.request.urlopen(req, timeout=60) as resp:
                 cmp_data = json.loads(resp.read().decode())
-            mb = (cmp_data.get("merge_base_commit") or {}).get("sha")
-            if mb:
-                base_sha = mb
-                log(f"merge base resolved: {base_sha[:12]} (event base {event_base_sha[:12]})")
+            base_tip = (cmp_data.get("base_commit") or {}).get("sha")
+            merge_base = (cmp_data.get("merge_base_commit") or {}).get("sha")
+            if base_tip:
+                base_sha = base_tip
+            if pr_number:
+                scan_ref = f"refs/pull/{pr_number}/merge"
+                log(f"base tip {base_sha[:12]}, merge base {(merge_base or '')[:12]}, "
+                    f"scan ref {scan_ref}")
         except Exception as exc:
             log(f"compare API unavailable, using event base sha: {exc}")
 
@@ -121,6 +126,7 @@ def main():
         "schema": "security-gate/run-meta/v1",
         "mode": mode, "repo": repo, "base_sha": base_sha,
         "event_base_sha": event_base_sha, "head_sha": head_sha,
+        "scan_ref": scan_ref,
         "pr_number": pr_number, "kit": {}, "sandbox": {}, "host": {},
     }
 
@@ -273,6 +279,7 @@ def main():
             "HEAD_SHA": head_sha, "REPO_FULL": repo,
             "SECURITY_DIR": "/work/security", "KIT_DIR": "/opt/seckit",
             "OUT_DIR": "/work/out", "HEAD_DIR": "/work/head", "BASE_DIR": "/work/base",
+            "SCAN_REF": scan_ref,
             "REPO_URL": f"https://github.com/{repo}",
         }
         log("running scanners inside sandbox")
