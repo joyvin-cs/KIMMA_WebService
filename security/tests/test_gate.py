@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "security" / "scripts"
 SECURITY = ROOT / "security"
 
-TOOLS = ["gitleaks", "opengrep", "checkstyle", "pmd", "spotbugs", "trivy", "retire", "advisories"]
+TOOLS = ["gitleaks", "opengrep", "checkstyle", "pmd", "spotbugs", "osv", "sbom", "retire", "advisories"]
 
 
 def run(script, *args, cwd=ROOT):
@@ -78,10 +78,10 @@ class GatePolicyTests(unittest.TestCase):
 
     def test_fail_closed_when_tool_errors(self):
         self.write_findings([])
-        self.write_tools(bad="trivy")
+        self.write_tools(bad="osv")
         v = self.verdict()
         self.assertEqual(v["result"], "fail")
-        self.assertEqual([t["tool"] for t in v["tool_failures"]], ["trivy"])
+        self.assertEqual([t["tool"] for t in v["tool_failures"]], ["osv"])
 
     def test_strict_does_not_honor_waivers(self):
         (self.sec / "waivers.json").write_text(json.dumps({"waivers": [{
@@ -147,13 +147,24 @@ class NormalizeTests(unittest.TestCase):
             'priority="1" category="SECURITY"><LongMessage>SQL injection</LongMessage>'
             '<Class classname="Foo"><SourceLine classname="Foo" start="4" end="4" '
             'sourcepath="src/Foo.java"/></Class></BugInstance></BugCollection>')
-        (raw / "trivy.json").write_text(json.dumps({
-            "SchemaVersion": 2,
-            "Results": [{"Target": "WebContent/WEB-INF/lib/log4j-1.2.17.jar",
-                         "Vulnerabilities": [{"VulnerabilityID": "CVE-2021-4104",
-                                              "PkgName": "log4j", "InstalledVersion": "1.2.17",
-                                              "FixedVersion": "", "Severity": "HIGH",
-                                              "Title": "JMSAppender", "PrimaryURL": "https://example"}]}]}))
+        (raw / "osv.json").write_text(json.dumps({
+            "results": [{"packages": [{
+                "package": {"name": "log4j:log4j", "version": "1.2.17",
+                            "ecosystem": "Maven", "purl": "pkg:maven/log4j/log4j@1.2.17"},
+                "groups": [{"ids": ["GHSA-jfh8-c2jp-5v3q"],
+                            "aliases": ["CVE-2021-4104", "GHSA-jfh8-c2jp-5v3q"],
+                            "max_severity": "9.8"}],
+                "vulnerabilities": [{"id": "GHSA-jfh8-c2jp-5v3q", "aliases": ["CVE-2021-4104"],
+                                     "summary": "JMSAppender deserialization",
+                                     "affected": [{"ranges": [{"events": [
+                                         {"introduced": "0"}, {"fixed": "2.15.0"}]}]}]}],
+            }]}]}))
+        (self.out / "sbom_unresolved.json").write_text(json.dumps({
+            "schema": "security-gate/sbom-unresolved/v1", "jars_total": 2,
+            "components": 1, "unresolved": [{
+                "jarPath": "WebContent/WEB-INF/lib/aopalliance.jar",
+                "artifact": "aopalliance", "version": "", "group": "aopalliance",
+                "reason": "missing version"}]}))
         (raw / "retire.json").write_text(json.dumps({
             "version": "6.1.3", "data": [{
                 "file": "/work/head/WebContent/js/jquery-1.11.1.js",
@@ -167,10 +178,15 @@ class NormalizeTests(unittest.TestCase):
         (self.out / "sbom.cdx.json").write_text(json.dumps({
             "bomFormat": "CycloneDX", "specVersion": "1.6",
             "components": [
-                {"name": "spring-core", "version": "3.2.4.RELEASE",
-                 "purl": "pkg:maven/org.springframework/spring-core@3.2.4.3"},
-                {"name": "log4j", "version": "1.2.17",
-                 "purl": "pkg:maven/log4j/log4j@1.2.17"}]}))
+                {"name": "spring-core", "group": "org.springframework",
+                 "version": "3.2.4.RELEASE",
+                 "purl": "pkg:maven/org.springframework/spring-core@3.2.4.RELEASE",
+                 "properties": [{"name": "security-gate:jarPaths",
+                                 "value": "WebContent/WEB-INF/lib/spring-core-3.2.4.RELEASE.jar"}]},
+                {"name": "log4j", "group": "log4j", "version": "1.2.17",
+                 "purl": "pkg:maven/log4j/log4j@1.2.17",
+                 "properties": [{"name": "security-gate:jarPaths",
+                                 "value": "WebContent/WEB-INF/lib/log4j-1.2.17.jar"}]}]}))
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -194,7 +210,9 @@ class NormalizeTests(unittest.TestCase):
         self.assertTrue(by["checkstyle"][0]["incremental"])     # added line 2
         self.assertTrue(by["pmd"][0]["incremental"])            # added line 3
         self.assertFalse(by["spotbugs"][0]["incremental"])      # unchanged line 4
-        self.assertTrue(by["trivy"][0]["incremental"])          # new jar
+        self.assertTrue(by["osv"][0]["incremental"])            # new jar
+        self.assertEqual(by["osv"][0]["cve"], "CVE-2021-4104")
+        self.assertTrue(by["sbom"][0]["file"].endswith("aopalliance.jar"))
         self.assertTrue(by["retire"][0]["incremental"])         # new js file
         self.assertEqual(by["gitleaks"][0]["fingerprint"][:7], "sha256:")
         self.assertGreaterEqual(len(by["advisories"]), 2)       # spring EOL + log4j EOL
@@ -209,7 +227,7 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         v = json.loads((self.out / "verdict.json").read_text())
         self.assertEqual(v["result"], "fail")
-        self.assertGreaterEqual(v["findings_total"], 8)
+        self.assertGreaterEqual(v["findings_total"], 10)
         self.assertTrue((self.out / "summary.md").is_file())
 
     def test_clean_tree_passes_without_findings(self):
@@ -224,13 +242,16 @@ class NormalizeTests(unittest.TestCase):
             "checkstyle.xml": '<checkstyle version="14.6.0"></checkstyle>',
             "pmd.xml": '<pmd xmlns="http://pmd.sourceforge.net/report/2.0.0" version="7.31.0"></pmd>',
             "spotbugs.xml": '<BugCollection version="4.10.5"></BugCollection>',
-            "trivy.json": json.dumps({"SchemaVersion": 2, "Results": []}),
+            "osv.json": json.dumps({"results": []}),
             "retire.json": json.dumps({"version": "6.1.3", "data": [], "errors": []}),
         }.items():
             (empty_out / "raw" / name).write_text(content)
         (empty_out / "compile.json").write_text(json.dumps({"status": "ok", "exit_code": 0}))
         (empty_out / "sbom.cdx.json").write_text(json.dumps({
             "bomFormat": "CycloneDX", "specVersion": "1.6", "components": []}))
+        (empty_out / "sbom_unresolved.json").write_text(json.dumps({
+            "schema": "security-gate/sbom-unresolved/v1", "jars_total": 0,
+            "components": 0, "unresolved": []}))
         r = run("normalize.py", "--out", str(empty_out), "--security", str(self.sec),
                 "--repo-dir", str(self.head), "--base-dir", str(self.head))
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
