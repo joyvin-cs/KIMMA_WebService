@@ -1,0 +1,3 @@
+# Security gate: workflow and policy changes need the repository owner.
+/.github/workflows/ @joyvin-cs
+/security/ @joyvin-cs
