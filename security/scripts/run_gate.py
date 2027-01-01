@@ -249,165 +249,175 @@ def main():
         write_failure(out_dir, f"cannot package security config: {exc}")
         return 0
 
-    sandbox = None
-    try:
-        from devbox import Sandbox  # installed on the runner
-
-        log(f"creating sandbox template={template} timeout={ttl} metadata=({repo},{mode},{pr_number or head_sha[:12]})")
-        sandbox = Sandbox.create(
-            template, timeout=ttl, request_timeout=900,
-            metadata={"source": "github-actions-security-gate", "repo": repo,
-                      "mode": mode, "pr": str(pr_number), "head": head_sha[:40],
-                      "run_id": run_id},
-        )
-        sandbox_id = getattr(sandbox, "sandbox_id", "")
-        meta["sandbox"]["id"] = sandbox_id
-        log(f"sandbox created: {sandbox_id}")
-
-        # wait until envd is reachable
-        ready = False
-        for attempt in range(20):
-            try:
-                r = sandbox.commands.run("mkdir -p /work /opt/seckit && uname -m",
-                                         timeout=30, check=False)
-                if r.exit_code == 0 and r.stdout.strip():
-                    log(f"sandbox ready: {r.stdout.strip()}")
-                    meta["sandbox"]["arch"] = r.stdout.strip()
-                    ready = True
-                    break
-            except Exception as exc:
-                log(f"wait attempt {attempt + 1}: {type(exc).__name__}: {str(exc)[:120]}")
-            time.sleep(5)
-        if not ready:
-            raise RuntimeError("sandbox envd did not become ready in time")
-
-        # upload kit in chunks to stay well below single-request size/time limits.
-        # Retry transient 5xx / stream resets: the relay path can return 503.
-        def upload_retry(local_path, remote_path, attempts=6):
-            last = None
-            for i in range(attempts):
-                try:
-                    sandbox.files.upload(local_path, remote_path)
-                    return
-                except Exception as exc:
-                    last = exc
-                    log(f"upload retry {i + 1}/{attempts} ({Path(remote_path).name}): "
-                        f"{type(exc).__name__}: {str(exc)[:120]}")
-                    time.sleep(min(30, 3 * (i + 1)))
-            raise last
-
-        chunk_size = 16 * 1024 * 1024
-        parts = []
-        with open(kit_path, "rb") as f:
-            index = 0
-            while True:
-                chunk = f.read(chunk_size)
-                if not chunk:
-                    break
-                part_local = Path(f"/tmp/kit-part-{index:03d}")
-                part_local.write_bytes(chunk)
-                remote = f"/work/kit-part-{index:03d}"
-                upload_retry(part_local, remote)
-                part_local.unlink()
-                parts.append(remote)
-                index += 1
-                if index % 10 == 0:
-                    log(f"uploaded {index} kit parts")
-        def run_retry(command, *, timeout, attempts=4):
-            last = None
-            for i in range(attempts):
-                try:
-                    return sandbox.commands.run(command, timeout=timeout, check=False)
-                except Exception as exc:
-                    last = exc
-                    log(f"command retry {i + 1}/{attempts}: {type(exc).__name__}: {str(exc)[:120]}")
-                    time.sleep(min(20, 4 * (i + 1)))
-            raise last
-
-        join_cmd = ("cat " + " ".join(parts) + " > /work/scan-kit.tar.gz && "
-                    "sha256sum /work/scan-kit.tar.gz")
-        r = run_retry(join_cmd, timeout=300)
-        if r.exit_code != 0 or kit_sha not in r.stdout:
-            raise RuntimeError(f"kit upload verify failed: {r.stdout[-300:]} {r.stderr[-300:]}")
-        sandbox.commands.run("rm -f /work/kit-part-*", timeout=120, check=False)
-        log("kit uploaded and verified inside sandbox")
-
-        upload_retry(config_tar, "/work/security-config.tar.gz")
-        if head_tar is not None and head_tar.is_file():
-            upload_retry(head_tar, "/work/head-src.tar.gz")
-        if scan_changes is not None:
-            changes_path = Path("/tmp/scope_changes.json")
-            changes_path.write_text(json.dumps(scan_changes, ensure_ascii=False))
-            upload_retry(changes_path, "/work/scope_changes.json")
-
+    last_exc = None
+    for sb_attempt in range(1, 3):
+        log(f"sandbox attempt {sb_attempt}/2")
+        last_exc = None
+        sandbox = None
         try:
-            sandbox.refresh(1200)
-        except Exception as exc:
-            log(f"refresh skipped: {exc}")
+            from devbox import Sandbox  # installed on the runner
 
-        setup = (
-            "set -e; rm -rf /opt/seckit /work/security /work/out /work/head /work/base; "
-            "mkdir -p /opt/seckit /work/out; "
-            "tar xzf /work/scan-kit.tar.gz -C /opt/seckit; "
-            "tar xzf /work/security-config.tar.gz -C /work; "
-            "bash /work/security/scripts/bootstrap.sh"
-        )
-        r = run_retry(setup, timeout=300)
-        log("bootstrap output:\n" + (r.stdout or "")[-2000:])
-        if r.exit_code != 0:
-            raise RuntimeError(f"bootstrap failed: {(r.stderr or '')[-500:]}")
+            log(f"creating sandbox template={template} timeout={ttl} metadata=({repo},{mode},{pr_number or head_sha[:12]})")
+            sandbox = Sandbox.create(
+                template, timeout=ttl, request_timeout=900,
+                metadata={"source": "github-actions-security-gate", "repo": repo,
+                          "mode": mode, "pr": str(pr_number), "head": head_sha[:40],
+                          "run_id": run_id},
+            )
+            sandbox_id = getattr(sandbox, "sandbox_id", "")
+            meta["sandbox"]["id"] = sandbox_id
+            log(f"sandbox created: {sandbox_id}")
 
-        envs = {
-            "MODE": mode, "PR_NUMBER": str(pr_number), "BASE_SHA": base_sha,
-            "HEAD_SHA": head_sha, "REPO_FULL": repo,
-            "SECURITY_DIR": "/work/security", "KIT_DIR": "/opt/seckit",
-            "OUT_DIR": "/work/out", "HEAD_DIR": "/work/head", "BASE_DIR": "/work/base",
-            "SCAN_REF": scan_ref,
-            "INCREMENTAL_PROVIDED": "1" if scan_changes is not None else "0",
-            "HEAD_TARBALL": "/work/head-src.tar.gz" if (head_tar is not None and head_tar.is_file()) else "",
-            "REPO_URL": f"https://github.com/{repo}",
-        }
-        log("running scanners inside sandbox")
-        scan_started = time.time()
-        r = sandbox.commands.run(
-            "bash /work/security/scripts/run_scans.sh",
-            envs=envs, timeout=1800, check=False,
-            on_stdout=lambda chunk: print(chunk, end="", flush=True),
-            on_stderr=lambda chunk: print(chunk, end="", flush=True),
-        )
-        log(f"scan finished exit={r.exit_code} in {round(time.time() - scan_started, 1)}s")
+            # wait until envd is reachable
+            ready = False
+            for attempt in range(20):
+                try:
+                    r = sandbox.commands.run("mkdir -p /work /opt/seckit && uname -m",
+                                             timeout=30, check=False)
+                    if r.exit_code == 0 and r.stdout.strip():
+                        log(f"sandbox ready: {r.stdout.strip()}")
+                        meta["sandbox"]["arch"] = r.stdout.strip()
+                        ready = True
+                        break
+                except Exception as exc:
+                    log(f"wait attempt {attempt + 1}: {type(exc).__name__}: {str(exc)[:120]}")
+                time.sleep(5)
+            if not ready:
+                raise RuntimeError("sandbox envd did not become ready in time")
 
-        # collect reports (even on non-zero exit, collect what exists)
-        tar_cmd = ("tar czf /work/out.tar.gz -C /work/out . 2>/dev/null || "
-                   "mkdir -p /work/out && tar czf /work/out.tar.gz -C /work/out .")
-        sandbox.commands.run(tar_cmd, timeout=180, check=False)
-        report_tar = Path("/tmp/gate-out.tar.gz")
-        sandbox.files.download("/work/out.tar.gz", report_tar)
-        with tarfile.open(report_tar, "r:gz") as tf:
-            members = [m for m in tf.getmembers()
-                       if not m.name.startswith("/") and ".." not in Path(m.name).parts]
-            tf.extractall(out_dir, members=members, filter="data")
-        log(f"reports downloaded to {out_dir}")
+            # upload kit in chunks to stay well below single-request size/time limits.
+            # Retry transient 5xx / stream resets: the relay path can return 503.
+            def upload_retry(local_path, remote_path, attempts=6):
+                last = None
+                for i in range(attempts):
+                    try:
+                        sandbox.files.upload(local_path, remote_path)
+                        return
+                    except Exception as exc:
+                        last = exc
+                        log(f"upload retry {i + 1}/{attempts} ({Path(remote_path).name}): "
+                            f"{type(exc).__name__}: {str(exc)[:120]}")
+                        time.sleep(min(30, 3 * (i + 1)))
+                raise last
 
-        # keep orchestrator logs inside the artifact
-        (out_dir / "logs").mkdir(parents=True, exist_ok=True)
-        (out_dir / "logs" / "run_gate.log").write_text(
-            f"mode={mode}\nrepo={repo}\nbase={base_sha}\nhead={head_sha}\n"
-            f"sandbox={sandbox_id}\nscan_exit={r.exit_code}\n"
-        )
+            chunk_size = 16 * 1024 * 1024
+            parts = []
+            with open(kit_path, "rb") as f:
+                index = 0
+                while True:
+                    chunk = f.read(chunk_size)
+                    if not chunk:
+                        break
+                    part_local = Path(f"/tmp/kit-part-{index:03d}")
+                    part_local.write_bytes(chunk)
+                    remote = f"/work/kit-part-{index:03d}"
+                    upload_retry(part_local, remote)
+                    part_local.unlink()
+                    parts.append(remote)
+                    index += 1
+                    if index % 10 == 0:
+                        log(f"uploaded {index} kit parts")
+            def run_retry(command, *, timeout, attempts=4):
+                last = None
+                for i in range(attempts):
+                    try:
+                        return sandbox.commands.run(command, timeout=timeout, check=False)
+                    except Exception as exc:
+                        last = exc
+                        log(f"command retry {i + 1}/{attempts}: {type(exc).__name__}: {str(exc)[:120]}")
+                        time.sleep(min(20, 4 * (i + 1)))
+                raise last
 
-        if not (out_dir / "verdict.json").is_file():
-            write_failure(out_dir, f"verdict.json missing (scan exit={r.exit_code})")
-    except Exception as exc:
-        log(f"orchestration error: {type(exc).__name__}: {exc}")
-        write_failure(out_dir, f"{type(exc).__name__}: {exc}")
-    finally:
-        if sandbox is not None:
+            join_cmd = ("cat " + " ".join(parts) + " > /work/scan-kit.tar.gz && "
+                        "sha256sum /work/scan-kit.tar.gz")
+            r = run_retry(join_cmd, timeout=300)
+            if r.exit_code != 0 or kit_sha not in r.stdout:
+                raise RuntimeError(f"kit upload verify failed: {r.stdout[-300:]} {r.stderr[-300:]}")
+            sandbox.commands.run("rm -f /work/kit-part-*", timeout=120, check=False)
+            log("kit uploaded and verified inside sandbox")
+
+            upload_retry(config_tar, "/work/security-config.tar.gz")
+            if head_tar is not None and head_tar.is_file():
+                upload_retry(head_tar, "/work/head-src.tar.gz")
+            if scan_changes is not None:
+                changes_path = Path("/tmp/scope_changes.json")
+                changes_path.write_text(json.dumps(scan_changes, ensure_ascii=False))
+                upload_retry(changes_path, "/work/scope_changes.json")
+
             try:
-                sandbox.kill()
-                log("sandbox killed")
+                sandbox.refresh(1200)
             except Exception as exc:
-                log(f"sandbox kill warning: {exc}")
+                log(f"refresh skipped: {exc}")
+
+            setup = (
+                "set -e; rm -rf /opt/seckit /work/security /work/out /work/head /work/base; "
+                "mkdir -p /opt/seckit /work/out; "
+                "tar xzf /work/scan-kit.tar.gz -C /opt/seckit; "
+                "tar xzf /work/security-config.tar.gz -C /work; "
+                "bash /work/security/scripts/bootstrap.sh"
+            )
+            r = run_retry(setup, timeout=300)
+            log("bootstrap output:\n" + (r.stdout or "")[-2000:])
+            if r.exit_code != 0:
+                raise RuntimeError(f"bootstrap failed: {(r.stderr or '')[-500:]}")
+
+            envs = {
+                "MODE": mode, "PR_NUMBER": str(pr_number), "BASE_SHA": base_sha,
+                "HEAD_SHA": head_sha, "REPO_FULL": repo,
+                "SECURITY_DIR": "/work/security", "KIT_DIR": "/opt/seckit",
+                "OUT_DIR": "/work/out", "HEAD_DIR": "/work/head", "BASE_DIR": "/work/base",
+                "SCAN_REF": scan_ref,
+                "INCREMENTAL_PROVIDED": "1" if scan_changes is not None else "0",
+                "HEAD_TARBALL": "/work/head-src.tar.gz" if (head_tar is not None and head_tar.is_file()) else "",
+                "REPO_URL": f"https://github.com/{repo}",
+            }
+            log("running scanners inside sandbox")
+            scan_started = time.time()
+            r = sandbox.commands.run(
+                "bash /work/security/scripts/run_scans.sh",
+                envs=envs, timeout=1800, check=False,
+                on_stdout=lambda chunk: print(chunk, end="", flush=True),
+                on_stderr=lambda chunk: print(chunk, end="", flush=True),
+            )
+            log(f"scan finished exit={r.exit_code} in {round(time.time() - scan_started, 1)}s")
+
+            # collect reports (even on non-zero exit, collect what exists)
+            tar_cmd = ("tar czf /work/out.tar.gz -C /work/out . 2>/dev/null || "
+                       "mkdir -p /work/out && tar czf /work/out.tar.gz -C /work/out .")
+            sandbox.commands.run(tar_cmd, timeout=180, check=False)
+            report_tar = Path("/tmp/gate-out.tar.gz")
+            sandbox.files.download("/work/out.tar.gz", report_tar)
+            with tarfile.open(report_tar, "r:gz") as tf:
+                members = [m for m in tf.getmembers()
+                           if not m.name.startswith("/") and ".." not in Path(m.name).parts]
+                tf.extractall(out_dir, members=members, filter="data")
+            log(f"reports downloaded to {out_dir}")
+
+            # keep orchestrator logs inside the artifact
+            (out_dir / "logs").mkdir(parents=True, exist_ok=True)
+            (out_dir / "logs" / "run_gate.log").write_text(
+                f"mode={mode}\nrepo={repo}\nbase={base_sha}\nhead={head_sha}\n"
+                f"sandbox={sandbox_id}\nscan_exit={r.exit_code}\n"
+            )
+
+            if not (out_dir / "verdict.json").is_file():
+                write_failure(out_dir, f"verdict.json missing (scan exit={r.exit_code})")
+        except Exception as exc:
+            last_exc = exc
+            log(f"orchestration error on attempt {sb_attempt}: {type(exc).__name__}: {exc}")
+        finally:
+            if sandbox is not None:
+                try:
+                    sandbox.kill()
+                    log("sandbox killed")
+                except Exception as exc:
+                    log(f"sandbox kill warning: {exc}")
+
+        if last_exc is None:
+            break
+        log("sandbox attempt failed; retrying with a fresh sandbox")
+    if last_exc is not None:
+        write_failure(out_dir, f"{type(last_exc).__name__}: {last_exc}")
 
     meta["duration_seconds"] = round(time.time() - started, 1)
     meta["host"] = {"runner": os.environ.get("RUNNER_NAME", ""),
