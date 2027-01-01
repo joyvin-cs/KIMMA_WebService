@@ -12,3 +12,5 @@ Retrigger after event switch.
 Retrigger with kit v2.
 
 Retrigger with base-branch checkout fix.
+
+Retrigger after workflow restore.
