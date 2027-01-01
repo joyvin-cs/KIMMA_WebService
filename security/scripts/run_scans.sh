@@ -8,6 +8,7 @@ MODE="${MODE:-full}"
 PR_NUMBER="${PR_NUMBER:-}"
 BASE_SHA="${BASE_SHA:-}"
 HEAD_SHA="${HEAD_SHA:-}"
+SCAN_REF="${SCAN_REF:-}"
 REPO_FULL="${REPO_FULL:-}"
 SECURITY_DIR="${SECURITY_DIR:-/work/security}"
 KIT_DIR="${KIT_DIR:-/opt/seckit}"
@@ -54,8 +55,12 @@ fetch_tree() { # <url> <dest> <label>
 head_status="error"
 base_status="error"
 
-head_url="https://codeload.github.com/${REPO_FULL}/tar.gz/${HEAD_SHA}"
-head_status="$(fetch_tree "$head_url" "$HEAD_DIR" head || true)"
+head_ref="${SCAN_REF:-$HEAD_SHA}"
+head_status="$(fetch_tree "https://codeload.github.com/${REPO_FULL}/tar.gz/${head_ref}" "$HEAD_DIR" head || true)"
+if [ "$head_status" != "ok" ] && [ -n "$SCAN_REF" ]; then
+  log "scan ref ${SCAN_REF} unavailable, retrying PR head sha"
+  head_status="$(fetch_tree "https://codeload.github.com/${REPO_FULL}/tar.gz/${HEAD_SHA}" "$HEAD_DIR" head || true)"
+fi
 if [ "$head_status" != "ok" ] && [ "$MODE" = "pr" ] && [ -n "$PR_NUMBER" ]; then
   log "head sha tarball unavailable (fork PR?), retrying refs/pull/${PR_NUMBER}/head"
   head_status="$(fetch_tree "https://codeload.github.com/${REPO_FULL}/tar.gz/refs/pull/${PR_NUMBER}/head" "$HEAD_DIR" head || true)"
@@ -202,14 +207,18 @@ json.dump({"status": "ok" if int(sys.argv[2]) == 0 else "error", "exit_code": in
 PY
 
 if [ "$javac_rc" -eq 0 ]; then
-  FSB_SH="$(find "$KIT_DIR/java/findsecbugs" -name 'findsecbugs.sh' -type f 2>/dev/null | head -1 || true)"
+  SPOT_LIB="$(find "$KIT_DIR/java/spotbugs" -type d -name lib 2>/dev/null | head -1 || true)"
+  FSB_LIB="$(find "$KIT_DIR/java/findsecbugs" -type d -name lib 2>/dev/null | head -1 || true)"
   SPOT_BIN="$(find "$KIT_DIR/java/spotbugs" -path '*/bin/spotbugs' -type f 2>/dev/null | head -1 || true)"
   FSB_PLUGIN="$(find "$KIT_DIR/java/findsecbugs" -name 'findsecbugs-plugin-*.jar' -type f 2>/dev/null | head -1 || true)"
-  if [ -n "$FSB_SH" ]; then
-    chmod +x "$FSB_SH" 2>/dev/null || true
-    "$FSB_SH" -textui -effort:max -low -xml:withMessages \
+  if [ -n "$SPOT_LIB" ] && [ -n "$FSB_PLUGIN" ]; then
+    # Launch SpotBugs directly with both the SpotBugs libs and the FindSecBugs
+    # CLI libs on the classpath: the FindSecBugs wrapper script ships with CRLF
+    # line endings and cannot be exec'd on Linux.
+    java -Xmx1024m -cp "$SPOT_LIB/*:$FSB_LIB/*" edu.umd.cs.findbugs.LaunchAppropriateUI \
+      -textui -effort:max -low -xml:withMessages \
       -outputFile "$OUT_DIR/raw/spotbugs.xml" \
-      -auxclasspath "$CP" /work/classes \
+      -pluginList "$FSB_PLUGIN" -auxclasspath "$CP" /work/classes \
       >"$OUT_DIR/logs/spotbugs.log" 2>&1 || true
   elif [ -n "$SPOT_BIN" ]; then
     PLUGIN_ARGS=()
