@@ -6,3 +6,5 @@ gate runs on every PR to `master`.
 Retrigger validation workflows.
 
 Retrigger probes.
+
+Retrigger after event switch.
