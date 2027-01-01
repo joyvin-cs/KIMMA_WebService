@@ -17,3 +17,5 @@ public class SecurityGateProbe {
 }
 
 // retrigger after incremental-diff optimization
+
+// retrigger after checkstyle path normalization
