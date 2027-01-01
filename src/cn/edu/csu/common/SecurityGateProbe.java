@@ -15,3 +15,5 @@ public class SecurityGateProbe {
         return md.digest(value.getBytes("UTF-8"));
     }
 }
+
+// retrigger after incremental-diff optimization
