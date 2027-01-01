@@ -8,3 +8,5 @@ Retrigger validation workflows.
 Retrigger probes.
 
 Retrigger after event switch.
+
+Retrigger with kit v2.
