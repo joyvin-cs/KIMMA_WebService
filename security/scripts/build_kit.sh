@@ -15,8 +15,8 @@ CHECKSTYLE_VERSION="14.6.0"
 PMD_VERSION="7.31.0"
 SPOTBUGS_VERSION="4.10.5"
 FINDSECBUGS_VERSION="1.14.0"
-JDK_TAG="jdk-17.0.21.1%2B2"
-JDK_FILE="OpenJDK17U-jdk_aarch64_linux_hotspot_17.0.21.1_2.tar.gz"
+JDK_TAG="jdk-21.0.13.1%2B2"
+JDK_FILE="OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13.1_2.tar.gz"
 RETIRE_VERSION="6.1.3"
 OSV_SCANNER_VERSION="2.8.1"
 SEMGREP_RULES_COMMIT="8eb1ac1eaf0926a8b0434a68552f74edcda40db4"
@@ -108,7 +108,7 @@ manifest = {
   "tools": {
     "gitleaks": "8.30.1", "opengrep": "2.3.0", "osv-scanner": "2.8.1",
     "checkstyle": "14.6.0", "pmd": "7.31.0", "spotbugs": "4.10.5",
-    "findsecbugs": "1.14.0", "jdk": "17.0.21.1+2", "retire": "6.1.3",
+    "findsecbugs": "1.14.0", "jdk": "21.0.13.1+2", "retire": "6.1.3",
     "semgrep_rules_commit": "8eb1ac1eaf0926a8b0434a68552f74edcda40db4",
     "osv_maven_db": "https://osv-vulnerabilities.storage.googleapis.com/Maven/all.zip"
   },
