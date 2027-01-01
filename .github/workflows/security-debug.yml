@@ -8,9 +8,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with: { persist-credentials: false }
-      - name: Trivy debug
+      - name: Trivy rootfs + sbom debug
         run: |
           set -u
           mkdir -p /tmp/dbg/cache && cd /tmp/dbg
@@ -20,16 +18,12 @@ jobs:
           ./trivy fs --download-java-db-only --skip-db-update --cache-dir /tmp/dbg/cache --scanners vuln /tmp/dbg >/dev/null 2>&1
           mkdir -p /tmp/dbg/repo && curl -fsSL https://codeload.github.com/joyvin-cs/KIMMA_WebService/tar.gz/refs/heads/master | tar xz -C /tmp/dbg/repo --strip-components=1
           cd /tmp/dbg/repo
-          echo "=== cache layout ==="; find /tmp/dbg/cache -maxdepth 2 -type f | head -20; du -sh /tmp/dbg/cache/* 2>/dev/null
-          echo "=== A: current flags ==="
-          /tmp/dbg/trivy fs --debug --scanners vuln --skip-db-update --skip-java-db-update --offline-scan --cache-dir /tmp/dbg/cache --skip-dirs .git --format json --output /tmp/dbg/a.json --exit-code 0 . > /tmp/dbg/a.log 2>&1 || true
-          grep -iE "java|jar|language|error|warn" /tmp/dbg/a.log | tail -30
-          python3 -c "import json;d=json.load(open('/tmp/dbg/a.json'));print('A results',len(d.get('Results') or []),'vulns',sum(len(r.get('Vulnerabilities') or []) for r in (d.get('Results') or [])))"
-          echo "=== B: no skip-dirs, no offline ==="
-          /tmp/dbg/trivy fs --debug --scanners vuln --skip-db-update --skip-java-db-update --cache-dir /tmp/dbg/cache --format json --output /tmp/dbg/b.json --exit-code 0 . > /tmp/dbg/b.log 2>&1 || true
-          grep -iE "java|jar|language|error|warn" /tmp/dbg/b.log | tail -20
-          python3 -c "import json;d=json.load(open('/tmp/dbg/b.json'));print('B results',len(d.get('Results') or []),'vulns',sum(len(r.get('Vulnerabilities') or []) for r in (d.get('Results') or [])))"
-          echo "=== C: direct jar dir ==="
-          /tmp/dbg/trivy fs --debug --scanners vuln --skip-db-update --skip-java-db-update --cache-dir /tmp/dbg/cache --format json --output /tmp/dbg/c.json --exit-code 0 WebContent/WEB-INF/lib > /tmp/dbg/c.log 2>&1 || true
-          grep -iE "java|jar|language|error|warn" /tmp/dbg/c.log | tail -20
-          python3 -c "import json;d=json.load(open('/tmp/dbg/c.json'));print('C results',len(d.get('Results') or []),'vulns',sum(len(r.get('Vulnerabilities') or []) for r in (d.get('Results') or [])))"
+          echo "repo files: $(find . -name '*.jar' | wc -l) jars, $(find . -name '*.java' | wc -l) java"
+          echo "=== D: trivy rootfs ==="
+          /tmp/dbg/trivy rootfs --debug --scanners vuln --skip-db-update --skip-java-db-update --cache-dir /tmp/dbg/cache --format json --output /tmp/dbg/d.json --exit-code 0 . > /tmp/dbg/d.log 2>&1 || true
+          grep -iE "language-specific|java|jar|error" /tmp/dbg/d.log | tail -25
+          python3 -c "import json;d=json.load(open('/tmp/dbg/d.json'));print('D results',len(d.get('Results') or []),'vulns',sum(len(r.get('Vulnerabilities') or []) for r in (d.get('Results') or [])))"
+          echo "=== E: trivy rootfs offline-scan ==="
+          /tmp/dbg/trivy rootfs --debug --scanners vuln --skip-db-update --skip-java-db-update --offline-scan --cache-dir /tmp/dbg/cache --format json --output /tmp/dbg/e.json --exit-code 0 . > /tmp/dbg/e.log 2>&1 || true
+          grep -iE "language-specific|java|jar|error" /tmp/dbg/e.log | tail -25
+          python3 -c "import json;d=json.load(open('/tmp/dbg/e.json'));print('E results',len(d.get('Results') or []),'vulns',sum(len(r.get('Vulnerabilities') or []) for r in (d.get('Results') or [])))"
