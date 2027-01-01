@@ -1,9 +1,9 @@
 {
   "schema": "security-gate/tool-versions/v1",
   "kit": {
-    "tag": "sec-kit-v2",
+    "tag": "sec-kit-v3",
     "asset": "scan-kit-linux-arm64.tar.gz",
-    "sha256": "75272eb0f3f921b66b77a79a23791b2e52a13a498447519fc6c7019b0a51323f"
+    "sha256": ""
   },
   "tools": {
     "gitleaks": "8.30.1",
@@ -12,7 +12,7 @@
     "pmd": "7.31.0",
     "spotbugs": "4.10.5",
     "findsecbugs": "1.14.0",
-    "jdk": "17.0.21.1+2",
+    "jdk": "21.0.13.1+2",
     "retire": "6.1.3",
     "semgrep_rules_commit": "8eb1ac1eaf0926a8b0434a68552f74edcda40db4",
     "osv_scanner": "2.8.1",
