@@ -14,6 +14,7 @@ KIT_DIR="${KIT_DIR:-/opt/seckit}"
 OUT_DIR="${OUT_DIR:-/work/out}"
 HEAD_DIR="${HEAD_DIR:-/work/head}"
 BASE_DIR="${BASE_DIR:-/work/base}"
+SCAN_DIR="${SCAN_DIR:-/work/scan}"
 MAX_DOWNLOAD_SECONDS="${MAX_DOWNLOAD_SECONDS:-300}"
 
 mkdir -p "$OUT_DIR/raw" "$OUT_DIR/logs" "$HEAD_DIR" "$BASE_DIR"
@@ -27,10 +28,6 @@ else
   export PATH="$KIT_DIR/bin:$PATH"
 fi
 export SEMGREP_SEND_METRICS=off
-export TRIVY_NO_PROGRESS=true
-export TRIVY_SKIP_DB_UPDATE=true
-export TRIVY_SKIP_JAVA_DB_UPDATE=true
-export TRIVY_CACHE_DIR="$KIT_DIR/db/trivy"
 export HOME=/root
 
 log() { echo "[run_scans] $*"; }
@@ -67,7 +64,6 @@ fi
 if [ "$MODE" = "pr" ] && [ "$head_status" = "ok" ] && [ -n "$BASE_SHA" ]; then
   base_status="$(fetch_tree "https://codeload.github.com/${REPO_FULL}/tar.gz/${BASE_SHA}" "$BASE_DIR" base || true)"
 else
-  # Full scans have no incremental base; reuse HEAD as the base tree.
   if [ "$head_status" = "ok" ]; then
     rm -rf "$BASE_DIR"; mkdir -p "$BASE_DIR"
     cp -a "$HEAD_DIR/." "$BASE_DIR/"
@@ -105,9 +101,42 @@ for rel in profile.get("sanitize_files", []):
                 except OSError: pass
 PY
 
-cd "$HEAD_DIR" || exit 0
+# Build a clean scan tree: Java sources/tests plus JSP/XML under WebContent,
+# excluding compiled classes, JARs, vendored JS/CSS/images. This keeps SAST and
+# style scanning away from duplicated build outputs.
+rm -rf "$SCAN_DIR"; mkdir -p "$SCAN_DIR"
+for d in src test; do
+  if [ -d "$HEAD_DIR/$d" ]; then cp -a "$HEAD_DIR/$d" "$SCAN_DIR/"; fi
+done
+python3 - "$HEAD_DIR" "$SCAN_DIR" <<'PY'
+import os, shutil, sys
+head, scan = sys.argv[1], sys.argv[2]
+def excluded(rel):
+    p = rel.replace("\\", "/").split("/")
+    if p[0] == "build":
+        return True
+    if len(p) >= 3 and p[0] == "WebContent" and p[1] == "WEB-INF" and p[2] in {
+            "classes", "lib", "js", "css", "img"}:
+        return True
+    return False
+web = os.path.join(head, "WebContent")
+for dirpath, dirnames, filenames in os.walk(web):
+    reldir = os.path.relpath(dirpath, head)
+    if excluded(reldir):
+        dirnames[:] = []
+        continue
+    for fn in filenames:
+        if not fn.endswith((".jsp", ".xml")):
+            continue
+        rel = os.path.join(reldir, fn)
+        if excluded(rel):
+            continue
+        dst = os.path.join(scan, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(os.path.join(head, rel), dst)
+PY
 
-# ---- 1. gitleaks (secrets, current tree) ----
+# ---- 1. gitleaks (secrets, full source tree) ----
 log "gitleaks"
 gitleaks dir "$HEAD_DIR" \
   --config "$SECURITY_DIR/rules/gitleaks.toml" \
@@ -117,47 +146,47 @@ gitleaks dir "$HEAD_DIR" \
 
 # ---- 2. Opengrep (SAST, Java rules + custom JSP/Spring XML rules) ----
 log "opengrep"
-opengrep scan \
-  --config "$KIT_DIR/rules/semgrep/java" \
-  --config "$SECURITY_DIR/rules/semgrep" \
-  --json --output "$OUT_DIR/raw/opengrep.json" \
-  --force-exclude \
-  --exclude 'WebContent/WEB-INF/classes/**' \
-  --exclude 'WebContent/WEB-INF/lib/**' \
-  --exclude 'WebContent/WEB-INF/js/**' \
-  --exclude 'WebContent/WEB-INF/css/**' \
-  --exclude 'WebContent/WEB-INF/img/**' \
-  --exclude 'build/**' \
-  src test WebContent \
-  >"$OUT_DIR/logs/opengrep.log" 2>&1 || true
+(
+  cd "$SCAN_DIR" || exit 1
+  opengrep scan \
+    --config "$KIT_DIR/rules/semgrep/java" \
+    --config "$SECURITY_DIR/rules/semgrep" \
+    --json --output "$OUT_DIR/raw/opengrep.json" \
+    --force-exclude \
+    src test WebContent
+) >"$OUT_DIR/logs/opengrep.log" 2>&1 || true
 
 # ---- 3. Checkstyle (Java coding standard, google_checks) ----
 log "checkstyle"
-CS_JAR="$(find "$KIT_DIR/java/checkstyle" -name 'checkstyle-*-all.jar' -type f 2>/dev/null | head -1 || true)"
-if [ -n "$CS_JAR" ]; then
-  java -Xmx512m -jar "$CS_JAR" -c /google_checks.xml -f xml \
-    -o "$OUT_DIR/raw/checkstyle.xml" src test \
-    >"$OUT_DIR/logs/checkstyle.log" 2>&1 || true
-else
-  echo "checkstyle jar missing" >"$OUT_DIR/logs/checkstyle.log"
-fi
+CS_JAR="$(find "$KIT_DIR/java/checkstyle" -name 'checkstyle*all.jar' -type f 2>/dev/null | head -1 || true)"
+(
+  cd "$SCAN_DIR" || exit 1
+  if [ -n "$CS_JAR" ]; then
+    java -Xmx512m -jar "$CS_JAR" -c /google_checks.xml -f xml \
+      -o "$OUT_DIR/raw/checkstyle.xml" src test
+  else
+    echo "checkstyle jar missing"
+  fi
+) >"$OUT_DIR/logs/checkstyle.log" 2>&1 || true
 
 # ---- 4. PMD (rulesets/java/quickstart.xml) ----
 log "pmd"
 PMD_BIN="$(find "$KIT_DIR/java/pmd" -path '*/bin/pmd' -type f 2>/dev/null | head -1 || true)"
-if [ -n "$PMD_BIN" ]; then
-  "$PMD_BIN" check -d src -d test -R rulesets/java/quickstart.xml \
-    -f xml -r "$OUT_DIR/raw/pmd.xml" \
-    >"$OUT_DIR/logs/pmd.log" 2>&1 || true
-else
-  echo "pmd binary missing" >"$OUT_DIR/logs/pmd.log"
-fi
+(
+  cd "$SCAN_DIR" || exit 1
+  if [ -n "$PMD_BIN" ]; then
+    "$PMD_BIN" check -d src -d test -R rulesets/java/quickstart.xml \
+      -f xml -r "$OUT_DIR/raw/pmd.xml"
+  else
+    echo "pmd binary missing"
+  fi
+) >"$OUT_DIR/logs/pmd.log" 2>&1 || true
 
 # ---- 5. javac (offline compile, no build tool) + SpotBugs/FindSecBugs ----
 log "compile + spotbugs"
 mkdir -p /work/classes
-find src -name '*.java' > /work/sources.txt
-CP="$(find WebContent/WEB-INF/lib -name '*.jar' -type f 2>/dev/null | sort | tr '\n' ':' || true)"
+find "$SCAN_DIR/src" -name '*.java' > /work/sources.txt
+CP="$(find "$HEAD_DIR/WebContent/WEB-INF/lib" -name '*.jar' -type f 2>/dev/null | sort | tr '\n' ':' || true)$(find "$KIT_DIR/java/deps" -name '*.jar' -type f 2>/dev/null | sort | tr '\n' ':' || true)"
 if [ -s /work/sources.txt ]; then
   javac -encoding UTF-8 -proc:none -nowarn --release 8 -cp "$CP" -d /work/classes \
     @/work/sources.txt >"$OUT_DIR/logs/javac.log" 2>&1
@@ -173,9 +202,16 @@ json.dump({"status": "ok" if int(sys.argv[2]) == 0 else "error", "exit_code": in
 PY
 
 if [ "$javac_rc" -eq 0 ]; then
+  FSB_SH="$(find "$KIT_DIR/java/findsecbugs" -name 'findsecbugs.sh' -type f 2>/dev/null | head -1 || true)"
   SPOT_BIN="$(find "$KIT_DIR/java/spotbugs" -path '*/bin/spotbugs' -type f 2>/dev/null | head -1 || true)"
   FSB_PLUGIN="$(find "$KIT_DIR/java/findsecbugs" -name 'findsecbugs-plugin-*.jar' -type f 2>/dev/null | head -1 || true)"
-  if [ -n "$SPOT_BIN" ]; then
+  if [ -n "$FSB_SH" ]; then
+    chmod +x "$FSB_SH" 2>/dev/null || true
+    "$FSB_SH" -textui -effort:max -low -xml:withMessages \
+      -outputFile "$OUT_DIR/raw/spotbugs.xml" \
+      -auxclasspath "$CP" /work/classes \
+      >"$OUT_DIR/logs/spotbugs.log" 2>&1 || true
+  elif [ -n "$SPOT_BIN" ]; then
     PLUGIN_ARGS=()
     if [ -n "$FSB_PLUGIN" ]; then
       PLUGIN_ARGS=(-pluginList "$FSB_PLUGIN")
@@ -191,33 +227,34 @@ else
   echo "compile failed; spotbugs skipped" >"$OUT_DIR/logs/spotbugs.log"
 fi
 
-# ---- 6. Trivy (offline DB): JAR/SCA vulnerabilities + CycloneDX SBOM ----
-log "trivy"
-trivy fs \
-  --scanners vuln \
-  --skip-db-update --skip-java-db-update --offline-scan \
-  --cache-dir "$TRIVY_CACHE_DIR" \
-  --skip-dirs .git \
-  --format json --output "$OUT_DIR/raw/trivy.json" \
-  --exit-code 0 --timeout 5m . \
-  >"$OUT_DIR/logs/trivy.log" 2>&1 || true
-trivy fs \
-  --scanners vuln \
-  --skip-db-update --skip-java-db-update --offline-scan \
-  --cache-dir "$TRIVY_CACHE_DIR" \
-  --skip-dirs .git \
-  --format cyclonedx --output "$OUT_DIR/sbom.cdx.json" \
-  --exit-code 0 --timeout 5m . \
-  >"$OUT_DIR/logs/trivy-sbom.log" 2>&1 || true
+# ---- 6. SBOM from JARs + OSV-Scanner offline Maven DB ----
+log "sbom"
+python3 "$SECURITY_DIR/scripts/make_sbom.py" \
+  --repo-dir "$HEAD_DIR" --out "$OUT_DIR" \
+  --group-map "$SECURITY_DIR/advisories/maven-groups.json" \
+  --repo-name "$REPO_FULL" \
+  >"$OUT_DIR/logs/sbom.log" 2>&1 || true
+
+log "osv"
+if [ -f "$OUT_DIR/sbom.cdx.json" ]; then
+  OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="$KIT_DIR/db/osv" \
+    "$KIT_DIR/bin/osv-scanner" scan source --offline \
+    -L "$OUT_DIR/sbom.cdx.json" --format json --output-file "$OUT_DIR/raw/osv.json" \
+    >"$OUT_DIR/logs/osv.log" 2>&1 || true
+else
+  echo "sbom.cdx.json missing; osv skipped" >"$OUT_DIR/logs/osv.log"
+fi
 
 # ---- 7. Retire.js (vendored JavaScript libraries) ----
 log "retire"
-node "$KIT_DIR/javascript/node_modules/retire/lib/cli.js" \
-  --path WebContent \
-  --outputformat json --outputpath "$OUT_DIR/raw/retire.json" \
-  --jsrepo "$KIT_DIR/db/retire/jsrepository.json" \
-  --cachedir /tmp/.retire-cache \
-  >"$OUT_DIR/logs/retire.log" 2>&1 || true
+(
+  cd "$HEAD_DIR" || exit 1
+  node "$KIT_DIR/javascript/node_modules/retire/lib/cli.js" \
+    --path WebContent \
+    --outputformat json --outputpath "$OUT_DIR/raw/retire.json" \
+    --jsrepo "$KIT_DIR/db/retire/jsrepository.json" \
+    --cachedir /tmp/.retire-cache
+) >"$OUT_DIR/logs/retire.log" 2>&1 || true
 
 # ---- 8. Normalize + gate (all inside the sandbox) ----
 log "normalize"
