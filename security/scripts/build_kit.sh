@@ -15,6 +15,7 @@ CHECKSTYLE_VERSION="14.6.0"
 PMD_VERSION="7.31.0"
 SPOTBUGS_VERSION="4.10.5"
 FINDSECBUGS_VERSION="1.14.0"
+JDK_REPO="temurin21-binaries"
 JDK_TAG="jdk-21.0.13.1%2B2"
 JDK_FILE="OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13.1_2.tar.gz"
 RETIRE_VERSION="6.1.3"
@@ -76,8 +77,8 @@ fetch "https://repo1.maven.org/maven2/javax/servlet/javax.servlet-api/3.1.0/java
 fetch "https://repo1.maven.org/maven2/org/openjfx/javafx-base/17.0.14/javafx-base-17.0.14-linux.jar" "$KIT/java/deps/javafx-base-17.0.14-linux.jar"
 
 # JDK 17 (Adoptium Temurin, linux aarch64), verified with the published sha256 file
-fetch "https://github.com/adoptium/temurin17-binaries/releases/download/${JDK_TAG}/${JDK_FILE}" jdk.tgz
-fetch "https://github.com/adoptium/temurin17-binaries/releases/download/${JDK_TAG}/${JDK_FILE}.sha256.txt" jdk.sha
+fetch "https://github.com/adoptium/${JDK_REPO}/releases/download/${JDK_TAG}/${JDK_FILE}" jdk.tgz
+fetch "https://github.com/adoptium/${JDK_REPO}/releases/download/${JDK_TAG}/${JDK_FILE}.sha256.txt" jdk.sha
 sha_expect jdk.tgz "$(awk '{print $1}' jdk.sha)"
 tar xzf jdk.tgz -C "$KIT/jdk"
 
