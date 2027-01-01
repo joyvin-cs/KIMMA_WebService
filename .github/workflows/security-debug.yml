@@ -8,22 +8,34 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Trivy rootfs + sbom debug
+      - name: OSV-Scanner offline debug
         run: |
           set -u
-          mkdir -p /tmp/dbg/cache && cd /tmp/dbg
-          curl -fsSL -o trivy.tgz https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
-          tar xzf trivy.tgz
-          ./trivy fs --download-db-only --cache-dir /tmp/dbg/cache --scanners vuln /tmp/dbg >/dev/null 2>&1
-          ./trivy fs --download-java-db-only --skip-db-update --cache-dir /tmp/dbg/cache --scanners vuln /tmp/dbg >/dev/null 2>&1
-          mkdir -p /tmp/dbg/repo && curl -fsSL https://codeload.github.com/joyvin-cs/KIMMA_WebService/tar.gz/refs/heads/master | tar xz -C /tmp/dbg/repo --strip-components=1
-          cd /tmp/dbg/repo
-          echo "repo files: $(find . -name '*.jar' | wc -l) jars, $(find . -name '*.java' | wc -l) java"
-          echo "=== D: trivy rootfs ==="
-          /tmp/dbg/trivy rootfs --debug --scanners vuln --skip-db-update --skip-java-db-update --cache-dir /tmp/dbg/cache --format json --output /tmp/dbg/d.json --exit-code 0 . > /tmp/dbg/d.log 2>&1 || true
-          grep -iE "language-specific|java|jar|error" /tmp/dbg/d.log | tail -25
-          python3 -c "import json;d=json.load(open('/tmp/dbg/d.json'));print('D results',len(d.get('Results') or []),'vulns',sum(len(r.get('Vulnerabilities') or []) for r in (d.get('Results') or [])))"
-          echo "=== E: trivy rootfs offline-scan ==="
-          /tmp/dbg/trivy rootfs --debug --scanners vuln --skip-db-update --skip-java-db-update --offline-scan --cache-dir /tmp/dbg/cache --format json --output /tmp/dbg/e.json --exit-code 0 . > /tmp/dbg/e.log 2>&1 || true
-          grep -iE "language-specific|java|jar|error" /tmp/dbg/e.log | tail -25
-          python3 -c "import json;d=json.load(open('/tmp/dbg/e.json'));print('E results',len(d.get('Results') or []),'vulns',sum(len(r.get('Vulnerabilities') or []) for r in (d.get('Results') or [])))"
+          mkdir -p /tmp/dbg/osvdb/osv-scalibr/Maven
+          cd /tmp/dbg
+          curl -fsSL -o osv https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64
+          chmod +x osv
+          curl -fsSL -o /tmp/dbg/osvdb/osv-scalibr/Maven/all.zip https://osv-vulnerabilities.storage.googleapis.com/Maven/all.zip
+          ls -l /tmp/dbg/osvdb/osv-scalibr/Maven/all.zip
+          cat > sbom.cdx.json <<'EOF'
+          {
+            "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+            "components": [
+              {"type": "library", "bom-ref": "p1", "name": "log4j", "group": "log4j", "version": "1.2.17", "purl": "pkg:maven/log4j/log4j@1.2.17"},
+              {"type": "library", "bom-ref": "p2", "name": "spring-core", "group": "org.springframework", "version": "3.2.4.RELEASE", "purl": "pkg:maven/org.springframework/spring-core@3.2.4.RELEASE"},
+              {"type": "library", "bom-ref": "p3", "name": "commons-fileupload", "group": "commons-fileupload", "version": "1.2", "purl": "pkg:maven/commons-fileupload/commons-fileupload@1.2"}
+            ]
+          }
+          EOF
+          echo "=== offline SBOM scan ==="
+          OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/tmp/dbg/osvdb /tmp/dbg/osv scan source --offline -L /tmp/dbg/sbom.cdx.json --format json --output-file /tmp/dbg/osv.json 2>&1 | tail -20
+          echo "=== output ==="
+          python3 - <<'PY2'
+          import json
+          try:
+              d=json.load(open('/tmp/dbg/osv.json'))
+              print('keys', list(d.keys()))
+              print(json.dumps(d, ensure_ascii=False)[:1500])
+          except Exception as e:
+              print('no output', e)
+          PY2
