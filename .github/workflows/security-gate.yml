@@ -1,11 +1,10 @@
 name: security-gate
 
-# PR gate (pull_request): scans the PR head as data inside a Devbox sandbox.
-# Trusted workflow/scripts/policy are checked out from the PR base commit;
-# the scanned source is fetched by SHA inside the sandbox. Posts a comment,
-# uploads SARIF, and sets the required commit status on the PR head SHA.
+# PR gate: runs from the base branch (pull_request_target) so a pull request
+# cannot modify the gate. Scans the PR head as data inside a Devbox sandbox,
+# posts a comment, uploads SARIF, and sets the required commit status.
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
     branches: [master]
 
@@ -24,10 +23,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
-      - name: Checkout trusted base code
+      - name: Checkout trusted base branch code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.base.ref }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -51,6 +50,7 @@ jobs:
           MODE: pr
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SARIF_REF: refs/pull/${{ github.event.pull_request.number }}/head
         run: python security/scripts/run_gate.py
