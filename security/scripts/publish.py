@@ -136,9 +136,6 @@ def main():
             payload = {
                 "commit_sha": head_sha, "ref": ref, "sarif": packed,
                 "tool_name": "security-gate",
-                "analysis_key": f"security-gate-{mode}",
-                "environment": "github-actions",
-                "category": mode,
             }
             code, body = api("POST", f"/repos/{repo}/code-scanning/sarifs", payload, timeout=120)
             log(f"code scanning upload -> HTTP {code}")
