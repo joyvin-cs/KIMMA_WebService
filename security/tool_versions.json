@@ -3,7 +3,7 @@
   "kit": {
     "tag": "sec-kit-v3",
     "asset": "scan-kit-linux-arm64.tar.gz",
-    "sha256": ""
+    "sha256": "86eaaca8edbc75a7da172fc3ab143e0a988c7c8a5e7841bbda70516525d1bfda"
   },
   "tools": {
     "gitleaks": "8.30.1",
