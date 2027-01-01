@@ -26,6 +26,7 @@ mkdir -p "$KIT"/{bin,java/checkstyle,java/pmd,java/spotbugs,java/findsecbugs,jav
 cd "$TMP"
 
 fetch() {
+  echo "fetch: $1" >&2
   curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$2" "$1"
 }
 
