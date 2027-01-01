@@ -66,14 +66,12 @@ if [ "$head_status" != "ok" ] && [ "$MODE" = "pr" ] && [ -n "$PR_NUMBER" ]; then
   head_status="$(fetch_tree "https://codeload.github.com/${REPO_FULL}/tar.gz/refs/pull/${PR_NUMBER}/head" "$HEAD_DIR" head || true)"
 fi
 
-if [ "$MODE" = "pr" ] && [ "$head_status" = "ok" ] && [ -n "$BASE_SHA" ]; then
+if [ "${INCREMENTAL_PROVIDED:-0}" = "1" ]; then
+  base_status="provided"
+elif [ "$MODE" = "pr" ] && [ "$head_status" = "ok" ] && [ -n "$BASE_SHA" ]; then
   base_status="$(fetch_tree "https://codeload.github.com/${REPO_FULL}/tar.gz/${BASE_SHA}" "$BASE_DIR" base || true)"
 else
-  if [ "$head_status" = "ok" ]; then
-    rm -rf "$BASE_DIR"; mkdir -p "$BASE_DIR"
-    cp -a "$HEAD_DIR/." "$BASE_DIR/"
-    base_status="ok"
-  fi
+  base_status="not-required"
 fi
 
 python3 - "$OUT_DIR/scope.json" "$MODE" "$PR_NUMBER" "$BASE_SHA" "$HEAD_SHA" "$head_status" "$base_status" <<'PY'
@@ -87,6 +85,7 @@ PY
 
 if [ "$head_status" != "ok" ]; then
   log "head tree fetch failed; skipping scanners (gate will fail closed)"
+  if [ -f /work/scope_changes.json ]; then cp /work/scope_changes.json "$OUT_DIR/scope_changes.json" 2>/dev/null || true; fi
   python3 "$SECURITY_DIR/scripts/normalize.py" --out "$OUT_DIR" --security "$SECURITY_DIR" --repo-dir "$HEAD_DIR" --base-dir "$BASE_DIR" || true
   python3 "$SECURITY_DIR/scripts/gate.py" --out "$OUT_DIR" --security "$SECURITY_DIR" || true
   exit 0
@@ -264,6 +263,10 @@ log "retire"
     --jsrepo "$KIT_DIR/db/retire/jsrepository.json" \
     --cachedir /tmp/.retire-cache
 ) >"$OUT_DIR/logs/retire.log" 2>&1 || true
+
+if [ -f /work/scope_changes.json ]; then
+  cp /work/scope_changes.json "$OUT_DIR/scope_changes.json" 2>/dev/null || true
+fi
 
 # ---- 8. Normalize + gate (all inside the sandbox) ----
 log "normalize"
