@@ -1,0 +1,24 @@
+rules:
+  - id: jsp-request-param-raw-output
+    languages: [generic]
+    severity: ERROR
+    message: "JSP 直接输出用户可控参数（request.getParameter / param），存在反射型 XSS 风险；请使用 <c:out> 或 HTML 转义。"
+    metadata:
+      category: security
+      cwe: "CWE-79"
+    paths:
+      include:
+        - "**/*.jsp"
+    pattern-regex: '<%=[^%]*(request\.getParameter|param\.)[^%]*%>'
+
+  - id: jsp-el-param-raw-output
+    languages: [generic]
+    severity: ERROR
+    message: "JSP EL 直接输出 param.*（未转义），存在 XSS 风险；请使用 <c:out value=\"${...}\"/> 或 fn:escapeXml。"
+    metadata:
+      category: security
+      cwe: "CWE-79"
+    paths:
+      include:
+        - "**/*.jsp"
+    pattern-regex: '\$\{param[^}]*\}'

@@ -1,0 +1,18 @@
+{
+  "schema": "security-gate/policy/v1",
+  "policy": "strict",
+  "block_on_any": true,
+  "allow_waivers": false,
+  "fail_closed": true,
+  "required_tools": [
+    "gitleaks",
+    "opengrep",
+    "checkstyle",
+    "pmd",
+    "spotbugs",
+    "trivy",
+    "retire",
+    "advisories"
+  ],
+  "notes": "最严格口径：任意 finding（任意类别/严重级）或任一必需工具失败都阻断合入；不启用基线/豁免。"
+}
