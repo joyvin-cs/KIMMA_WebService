@@ -14,3 +14,5 @@ Retrigger with kit v2.
 Retrigger with base-branch checkout fix.
 
 Retrigger after workflow restore.
+
+Retrigger with kit v3 (JDK21, SpotBugs fix, merge-ref scan).
