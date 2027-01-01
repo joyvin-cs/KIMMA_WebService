@@ -1,0 +1,4 @@
+title = "KIMAA WebService security gate gitleaks rules"
+
+[extend]
+useDefault = true

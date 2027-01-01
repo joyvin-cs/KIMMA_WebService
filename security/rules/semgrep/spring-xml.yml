@@ -1,0 +1,12 @@
+rules:
+  - id: spring-xml-hardcoded-credential
+    languages: [generic]
+    severity: ERROR
+    message: "Spring/XML 配置出现明文口令或密钥；请改为环境变量或密钥管理注入（如 ${...}）。"
+    metadata:
+      category: security
+      cwe: "CWE-798"
+    paths:
+      include:
+        - "**/*.xml"
+    pattern-regex: '<property\s+name="(password|secret|apiKey|token|accessKey)"[^>]*>\s*<value>[^$<][^<]*</value>'
