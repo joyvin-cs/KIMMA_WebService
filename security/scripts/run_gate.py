@@ -91,11 +91,36 @@ def main():
     ttl = int(os.environ.get("DEVBOX_TTL", "1800" if mode == "pr" else "3600"))
     template = os.environ.get("DEVBOX_TEMPLATE", "default")
     run_id = os.environ.get("GITHUB_RUN_ID", "")
+    base_ref = os.environ.get("BASE_REF", "")
     started = time.time()
+
+    # For pull_request events, event.pull_request.base.sha may be stale (the
+    # base commit at PR creation). Resolve the real merge base via the compare
+    # API so incremental labelling covers only the PR's own changes. Trusted
+    # scripts/config are checked out from the base branch tip by the workflow.
+    event_base_sha = base_sha
+    if mode == "pr" and base_ref and head_sha:
+        try:
+            cmp_url = (f"https://api.github.com/repos/{repo}/compare/"
+                       f"{base_ref}...{head_sha}")
+            req = urllib.request.Request(cmp_url, headers={
+                "Authorization": f"Bearer {os.environ.get('GITHUB_TOKEN', '')}",
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "security-gate/1.0",
+            })
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                cmp_data = json.loads(resp.read().decode())
+            mb = (cmp_data.get("merge_base_commit") or {}).get("sha")
+            if mb:
+                base_sha = mb
+                log(f"merge base resolved: {base_sha[:12]} (event base {event_base_sha[:12]})")
+        except Exception as exc:
+            log(f"compare API unavailable, using event base sha: {exc}")
 
     meta = {
         "schema": "security-gate/run-meta/v1",
-        "mode": mode, "repo": repo, "base_sha": base_sha, "head_sha": head_sha,
+        "mode": mode, "repo": repo, "base_sha": base_sha,
+        "event_base_sha": event_base_sha, "head_sha": head_sha,
         "pr_number": pr_number, "kit": {}, "sandbox": {}, "host": {},
     }
 
