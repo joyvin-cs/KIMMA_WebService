@@ -8,7 +8,7 @@ on:
       tag:
         description: Release tag for the kit
         required: true
-        default: sec-kit-v1
+        default: sec-kit-v2
 
 permissions:
   contents: write
