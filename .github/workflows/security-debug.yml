@@ -8,34 +8,38 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: OSV-Scanner offline debug
+      - name: SpotBugs FindSecBugs debug
         run: |
           set -u
-          mkdir -p /tmp/dbg/osvdb/osv-scalibr/Maven
-          cd /tmp/dbg
-          curl -fsSL -o osv https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64
-          chmod +x osv
-          curl -fsSL -o /tmp/dbg/osvdb/osv-scalibr/Maven/all.zip https://osv-vulnerabilities.storage.googleapis.com/Maven/all.zip
-          ls -l /tmp/dbg/osvdb/osv-scalibr/Maven/all.zip
-          cat > sbom.cdx.json <<'EOF'
-          {
-            "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
-            "components": [
-              {"type": "library", "bom-ref": "p1", "name": "log4j", "group": "log4j", "version": "1.2.17", "purl": "pkg:maven/log4j/log4j@1.2.17"},
-              {"type": "library", "bom-ref": "p2", "name": "spring-core", "group": "org.springframework", "version": "3.2.4.RELEASE", "purl": "pkg:maven/org.springframework/spring-core@3.2.4.RELEASE"},
-              {"type": "library", "bom-ref": "p3", "name": "commons-fileupload", "group": "commons-fileupload", "version": "1.2", "purl": "pkg:maven/commons-fileupload/commons-fileupload@1.2"}
-            ]
-          }
-          EOF
-          echo "=== offline SBOM scan ==="
-          OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/tmp/dbg/osvdb /tmp/dbg/osv scan source --offline -L /tmp/dbg/sbom.cdx.json --format json --output-file /tmp/dbg/osv.json 2>&1 | tail -20
-          echo "=== output ==="
+          mkdir -p /tmp/dbg && cd /tmp/dbg
+          java -version 2>&1 | head -2; which javac
+          curl -fsSL -o spotbugs.zip https://github.com/spotbugs/spotbugs/releases/download/4.10.5/spotbugs-4.10.5.zip
+          unzip -q spotbugs.zip -d /tmp/dbg
+          curl -fsSL -o fsb.zip https://github.com/find-sec-bugs/find-sec-bugs/releases/download/version-1.14.0/findsecbugs-cli-1.14.0.zip
+          unzip -q fsb.zip -d /tmp/dbg
+          echo "=== fsb files ==="; find /tmp/dbg/findsecbugs-cli-1.14.0 -maxdepth 2 | head -30
+          echo "=== findsecbugs.sh ==="; f=$(find /tmp/dbg -name findsecbugs.sh | head -1); ls -l "$f"; head -c 300 "$f" | cat -v; echo
+          mkdir -p /tmp/dbg/repo && curl -fsSL https://codeload.github.com/joyvin-cs/KIMMA_WebService/tar.gz/refs/heads/master | tar xz -C /tmp/dbg/repo --strip-components=1
+          cd /tmp/dbg/repo
+          curl -fsSL -o /tmp/dbg/servlet.jar https://repo1.maven.org/maven2/javax/servlet/javax.servlet-api/3.1.0/javax.servlet-api-3.1.0.jar
+          curl -fsSL -o /tmp/dbg/javafx.jar https://repo1.maven.org/maven2/org/openjfx/javafx-base/17.0.14/javafx-base-17.0.14-linux.jar
+          CP="$(find WebContent/WEB-INF/lib -name '*.jar' | sort | tr '\n' ':')/tmp/dbg/servlet.jar:/tmp/dbg/javafx.jar"
+          mkdir -p /tmp/dbg/classes
+          find src -name '*.java' > /tmp/dbg/sources.txt
+          javac -encoding UTF-8 -proc:none -nowarn --release 8 -cp "$CP" -d /tmp/dbg/classes @/tmp/dbg/sources.txt 2>&1 | tail -5
+          echo "compile_rc=$?"
+          echo "=== direct spotbugs main + fsb libs ==="
+          SPOT=/tmp/dbg/spotbugs-4.10.5
+          FSB=/tmp/dbg/findsecbugs-cli-1.14.0
+          java -cp "$SPOT/lib/*:$FSB/lib/*" edu.umd.cs.findbugs.LaunchAppropriateUI -textui -effort:max -low -xml:withMessages -outputFile /tmp/dbg/sb.xml -pluginList "$(find "$FSB/lib" -name 'findsecbugs-plugin-*.jar' | head -1)" -auxclasspath "$CP" /tmp/dbg/classes > /tmp/dbg/sb.log 2>&1
+          echo "spotbugs_rc=$?"; tail -16 /tmp/dbg/sb.log
           python3 - <<'PY2'
-          import json
+          import xml.etree.ElementTree as ET
           try:
-              d=json.load(open('/tmp/dbg/osv.json'))
-              print('keys', list(d.keys()))
-              print(json.dumps(d, ensure_ascii=False)[:1500])
+              r=ET.parse('/tmp/dbg/sb.xml').getroot()
+              bugs=list(r)
+              print('bugs', len(bugs))
+              print('types', [b.get('type') for b in bugs[:8]])
           except Exception as e:
-              print('no output', e)
+              print('xml err', e)
           PY2
