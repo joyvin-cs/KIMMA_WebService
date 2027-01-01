@@ -1,13 +1,12 @@
 {
   "schema": "security-gate/tool-versions/v1",
   "kit": {
-    "tag": "sec-kit-v1",
+    "tag": "sec-kit-v2",
     "asset": "scan-kit-linux-arm64.tar.gz",
-    "sha256": "1986d108eff8ea6f278cc6affd5c99562f23fe5162712877eb186cd59aaf92ae"
+    "sha256": ""
   },
   "tools": {
     "gitleaks": "8.30.1",
-    "trivy": "0.77.0",
     "opengrep": "2.3.0",
     "checkstyle": "14.6.0",
     "pmd": "7.31.0",
@@ -15,6 +14,8 @@
     "findsecbugs": "1.14.0",
     "jdk": "17.0.21.1+2",
     "retire": "6.1.3",
-    "semgrep_rules_commit": "8eb1ac1eaf0926a8b0434a68552f74edcda40db4"
+    "semgrep_rules_commit": "8eb1ac1eaf0926a8b0434a68552f74edcda40db4",
+    "osv_scanner": "2.8.1",
+    "osv_maven_db": "https://osv-vulnerabilities.storage.googleapis.com/Maven/all.zip"
   }
 }
