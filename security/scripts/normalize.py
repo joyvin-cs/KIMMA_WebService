@@ -694,7 +694,16 @@ def main():
                                "error": str(exc)[:500]}
 
     changed, ranges = set(), {}
-    if scope.get("mode") == "pr" and scope.get("fetch", {}).get("base") == "ok":
+    changes_file = out_dir / "scope_changes.json"
+    if changes_file.is_file():
+        try:
+            cdata = json.loads(changes_file.read_text(encoding="utf-8"))
+            for fn, rngs in (cdata.get("files") or {}).items():
+                changed.add(fn)
+                ranges[fn] = [(int(a), int(b)) for a, b in (rngs or [])]
+        except Exception as exc:
+            print(f"scope_changes load failed: {exc}", file=sys.stderr)
+    elif scope.get("mode") == "pr" and Path(base_dir).is_dir() and any(Path(base_dir).iterdir()):
         try:
             changed, ranges = compute_changes(base_dir, head_dir)
         except Exception as exc:
