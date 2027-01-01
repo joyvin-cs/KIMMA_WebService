@@ -2,17 +2,13 @@
   "schema": "security-gate/profile/v1",
   "stack": "java-jsp-vendored",
   "default_branch": "master",
-  "source_dirs": ["src", "test"],
+  "source_dirs": [
+    "src",
+    "test"
+  ],
   "web_dir": "WebContent",
   "java_lib_dir": "WebContent/WEB-INF/lib",
   "javac_release": 8,
-  "trivy_skip_dirs": [
-    ".git",
-    "WebContent/WEB-INF/js",
-    "WebContent/WEB-INF/css",
-    "WebContent/WEB-INF/img",
-    "build"
-  ],
   "opengrep_excludes": [
     "WebContent/WEB-INF/classes/**",
     "WebContent/WEB-INF/lib/**",
@@ -30,5 +26,6 @@
     ".retireignore",
     ".retireignore.json",
     ".gitignore"
-  ]
+  ],
+  "jar_scan": "all * .jar in repo, SBOM via make_sbom.py, vulnerabilities via OSV-Scanner offline Maven DB"
 }
