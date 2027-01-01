@@ -49,7 +49,7 @@ def norm_path(path, roots):
     if not path:
         return ""
     s = str(path).replace("\\", "/")
-    for root in list(roots) + ["/work/head", "/work/base"]:
+    for root in list(roots) + ["/work/head", "/work/base", "/work/scan"]:
         r = str(root).rstrip("/") + "/"
         if s.startswith(r):
             s = s[len(r):]
