@@ -175,7 +175,7 @@ def parse_pmd(out_dir, roots, state):
             if local(v.tag) != "violation":
                 continue
             prio = str(v.get("priority") or "3")
-            sev = {"1": "high", "2": "medium", "3": "low", "4": "low", "5": "info"}.get(prio, "low")
+            sev = {"1": "medium", "2": "medium", "3": "low", "4": "low", "5": "info"}.get(prio, "low")
             msg = (v.text or "").strip()
             findings.append(make_finding(
                 "pmd", v.get("rule") or "pmd-rule", "style", sev, fname,
@@ -254,34 +254,109 @@ def parse_spotbugs(out_dir, roots, state):
     return findings
 
 
-def parse_trivy(out_dir, roots, state):
-    data = read_json(Path(out_dir) / "raw" / "trivy.json")
-    if not isinstance(data, dict):
-        raise RawError("trivy report is not an object")
+def parse_osv(out_dir, roots, state):
+    data = read_json(Path(out_dir) / "raw" / "osv.json")
+    if not isinstance(data, dict) or "results" not in data:
+        raise RawError("osv report has no results")
+    sbom = read_json(Path(out_dir) / "sbom.cdx.json")
+    path_by_purl = {}
+    for c in sbom.get("components") or []:
+        purl = c.get("purl") or ""
+        paths = []
+        for prop in c.get("properties") or []:
+            if prop.get("name") == "security-gate:jarPaths":
+                paths = [p for p in (prop.get("value") or "").split(";") if p]
+        if purl and paths:
+            path_by_purl[purl] = paths
+
+    def sev_from_score(score):
+        try:
+            v = float(score)
+        except Exception:
+            return None
+        if v >= 9.0:
+            return "critical"
+        if v >= 7.0:
+            return "high"
+        if v >= 4.0:
+            return "medium"
+        return "low"
+
     findings = []
-    for res in data.get("Results") or []:
-        target = norm_path(res.get("Target", ""), roots)
-        for v in res.get("Vulnerabilities") or []:
-            sev_raw = str(v.get("Severity") or "UNKNOWN").upper()
-            sev = {
-                "CRITICAL": "critical", "HIGH": "high", "MEDIUM": "medium",
-                "LOW": "low", "UNKNOWN": "info",
-            }.get(sev_raw, "info")
-            vid = v.get("VulnerabilityID") or "CVE-UNKNOWN"
-            title = v.get("Title") or vid
-            fixed = v.get("FixedVersion") or ""
-            msg = title + (f"（修复版本: {fixed}）" if fixed else "（暂无修复版本）")
-            findings.append(make_finding(
-                "trivy", vid, "sca", sev, target, 1, msg,
-                component=v.get("PkgName") or "",
-                version=v.get("InstalledVersion") or "",
-                fix_version=fixed,
-                cve=vid if str(vid).upper().startswith("CVE-") else "",
-                url=v.get("PrimaryURL") or "",
-                cwe=v.get("CweIDs") or [],
-                fp_extra="",
-            ))
-    state["trivy"] = {"tool": "trivy", "status": "ok", "findings": len(findings)}
+    for res in data.get("results") or []:
+        for pkg in res.get("packages") or []:
+            p = pkg.get("package") or {}
+            purl = p.get("purl") or ""
+            name = p.get("name") or ""
+            version = p.get("version") or ""
+            paths = path_by_purl.get(purl) or [""]
+            vulns = pkg.get("vulnerabilities") or []
+            groups = pkg.get("groups") or []
+            by_id = {}
+            for v in vulns:
+                for i in [v.get("id")] + list(v.get("aliases") or []):
+                    if i:
+                        by_id[i] = v
+            if not groups:
+                groups = [{"ids": [v.get("id")], "aliases": list(v.get("aliases") or []),
+                           "max_severity": ""} for v in vulns if v.get("id")]
+            for g in groups:
+                ids = list(g.get("ids") or [])
+                aliases = list(g.get("aliases") or [])
+                all_ids = ids + [a for a in aliases if a not in ids]
+                cve = next((x for x in all_ids if str(x).startswith("CVE-")), "")
+                rule = cve or (ids[0] if ids else (aliases[0] if aliases else "OSV"))
+                vrec = next((by_id[i] for i in all_ids if i in by_id), {}) or {}
+                sev = sev_from_score(g.get("max_severity"))
+                if not sev:
+                    ds = str((vrec.get("database_specific") or {}).get("severity") or "").lower()
+                    sev = ds if ds in SEVERITY_RANK else "medium"
+                summary = vrec.get("summary") or vrec.get("details") or "OSV vulnerability"
+                fixes = []
+                for aff in vrec.get("affected") or []:
+                    for rng in aff.get("ranges") or []:
+                        for ev in rng.get("events") or []:
+                            if ev.get("fixed"):
+                                fixes.append(str(ev["fixed"]))
+                fix = ", ".join(sorted(set(fixes)))
+                msg = summary + (f"（修复版本: {fix}）" if fix else "（请升级到不受影响版本）")
+                main_id = ids[0] if ids else (aliases[0] if aliases else rule)
+                for path in paths:
+                    findings.append(make_finding(
+                        "osv", rule, "sca", sev, norm_path(path, roots), 1, msg,
+                        component=name, version=version, fix_version=fix,
+                        cve=cve, cves=sorted({x for x in all_ids if str(x).startswith("CVE-")}),
+                        url=f"https://osv.dev/vulnerability/{main_id}",
+                        fp_extra=str(g.get("max_severity") or ""),
+                    ))
+    state["osv"] = {"tool": "osv", "status": "ok", "findings": len(findings)}
+    return findings
+
+
+def parse_sbom(out_dir, roots, state):
+    sbom = read_json(Path(out_dir) / "sbom.cdx.json")
+    comps = sbom.get("components")
+    if not isinstance(comps, list):
+        raise RawError("SBOM components missing")
+    unresolved = []
+    upath = Path(out_dir) / "sbom_unresolved.json"
+    if upath.is_file():
+        try:
+            unresolved = json.loads(upath.read_text()).get("unresolved") or []
+        except Exception:
+            unresolved = []
+    findings = []
+    for u in unresolved:
+        findings.append(make_finding(
+            "sbom", "unidentifiable-jar", "sca", "medium",
+            norm_path(u.get("jarPath", ""), roots), 1,
+            "JAR 的 Maven 坐标无法确定（" + str(u.get("reason") or "unknown") +
+            "），无法匹配漏洞库；请固定并补充可识别的 Maven 元数据",
+            component=u.get("artifact", ""), version=u.get("version", ""),
+            fp_extra=str(u.get("reason") or ""),
+        ))
+    state["sbom"] = {"tool": "sbom", "status": "ok", "findings": len(findings),
+                     "components": len(comps), "unresolved_jars": len(unresolved)}
     return findings
 
 
@@ -608,8 +683,9 @@ def main():
     run_tool("checkstyle", parse_checkstyle, out_dir, roots, state)
     run_tool("pmd", parse_pmd, out_dir, roots, state)
     run_tool("spotbugs", parse_spotbugs, out_dir, roots, state)
-    run_tool("trivy", parse_trivy, out_dir, roots, state)
     run_tool("retire", parse_retire, out_dir, roots, state)
+    run_tool("sbom", parse_sbom, out_dir, roots, state)
+    run_tool("osv", parse_osv, out_dir, roots, state)
     # advisories depends on the findings collected so far (for dedupe)
     try:
         all_findings.extend(parse_advisories(out_dir, roots, state, list(all_findings)))
@@ -649,7 +725,7 @@ def main():
         "schema": "security-gate/tool-status/v1",
         "tools": [state[t] for t in (
             "gitleaks", "opengrep", "checkstyle", "pmd", "spotbugs",
-            "trivy", "retire", "advisories") if t in state],
+            "osv", "sbom", "retire", "advisories") if t in state],
     }
     (out_dir / "tool_status.json").write_text(json.dumps(tool_status, ensure_ascii=False, indent=2))
     print(f"normalized: {len(findings)} findings, "
